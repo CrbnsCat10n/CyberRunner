@@ -60,20 +60,32 @@ struct GenerateArgs {
     track_km: f64,
     #[arg(long, default_value = "")]
     login_name: String,
-    #[arg(long, default_value = "121")]
-    semester_id: String,
-    #[arg(long, default_value = "2025-2026学年第2学期")]
-    semester_name: String,
+    /// Semester ID (defaults to the current semester by date)
+    #[arg(long)]
+    semester_id: Option<String>,
+    /// Semester name (defaults to the current semester by date)
+    #[arg(long)]
+    semester_name: Option<String>,
     #[arg(long, default_value = "0")]
     sex: String,
     #[arg(long, default_value = "0")]
     run_status: String,
     #[arg(long, default_value = "8.00")]
     standard_pace: String,
-    #[arg(long, default_value_t = 15.0)]
+    #[arg(long, default_value_t = cyber_runner::models::DEFAULT_INSET_M)]
     inset_m: f64,
-    #[arg(long, default_value_t = 20260601)]
-    seed: u64,
+    /// Shift the whole track east (meters, negative = west)
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+    shift_east_m: f64,
+    /// Shift the whole track north (meters, negative = south)
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+    shift_north_m: f64,
+    /// Rotate the whole track counter-clockwise (degrees)
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+    rotation_deg: f64,
+    /// Generation seed (defaults to today's date as YYYYMMDD)
+    #[arg(long)]
+    seed: Option<u64>,
     #[arg(long)]
     authorization: Option<String>,
     #[arg(long, default_value = cyber_runner::models::DEFAULT_USER_AGENT)]
@@ -294,10 +306,19 @@ fn build_config(args: &GenerateArgs) -> ReplayConfig {
         .naive_local()
         .with_nanosecond(0)
         .unwrap_or_else(|| Local::now().naive_local());
+    let (start_year, term) = cyber_runner::models::current_semester();
+    let semester_id = args.semester_id.as_deref().map(str::trim).map_or_else(
+        || cyber_runner::models::semester_id_for(start_year, term).to_string(),
+        str::to_owned,
+    );
+    let semester_name = args.semester_name.as_deref().map(str::trim).map_or_else(
+        || cyber_runner::models::semester_name_for(start_year, term),
+        str::to_owned,
+    );
     ReplayConfig {
         login_name: args.login_name.trim().to_owned(),
-        semester_id: args.semester_id.trim().to_owned(),
-        semester_name: args.semester_name.trim().to_owned(),
+        semester_id,
+        semester_name,
         sex: args.sex.trim().to_owned(),
         run_status: args.run_status.trim().to_owned(),
         standard_pace: args.standard_pace.trim().to_owned(),
@@ -306,7 +327,10 @@ fn build_config(args: &GenerateArgs) -> ReplayConfig {
         duration_minutes: args.duration_minutes,
         start_time: default_run_start(now, args.duration_minutes, 60),
         inset_m: args.inset_m,
-        seed: args.seed,
+        shift_east_m: args.shift_east_m,
+        shift_north_m: args.shift_north_m,
+        rotation_deg: args.rotation_deg,
+        seed: args.seed.unwrap_or_else(cyber_runner::models::date_seed),
         user_agent: args.user_agent.clone(),
         authorization: args.authorization.clone(),
         referer: args.referer.trim().to_owned(),

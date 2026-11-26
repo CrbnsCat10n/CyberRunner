@@ -1,4 +1,5 @@
 use std::{
+    fs,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -16,11 +17,15 @@ use cyber_runner::{
         fetch_venues, send_packet, send_packet_result, FetchVenuesOptions, DEFAULT_VENUE_PATH,
     },
     load_venues,
-    models::{DEFAULT_BASE_URL, DEFAULT_REFERER, DEFAULT_USER_AGENT},
+    models::{
+        current_semester, date_seed, semester_id_for, semester_name_for, DEFAULT_BASE_URL,
+        DEFAULT_INSET_M, DEFAULT_REFERER, DEFAULT_USER_AGENT,
+    },
     packets::{build_http_text, calculate_sign, rewrite_headers},
     serialize_body, GeneratedPacket, ReplayConfig, Venue,
 };
 use eframe::egui;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use walkers::{
     lon_lat,
@@ -46,15 +51,12 @@ pub fn run_gui() -> Result<()> {
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
-    let Some(font) = load_system_cjk_font().or_else(load_embedded_cjk_font) else {
-        eprintln!("No CJK-capable font found; using egui default fonts.");
-        return;
-    };
-
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "cjk".to_owned(),
-        Arc::new(egui::FontData::from_owned(font.bytes)),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/CyberRunnerFallbackCJK.otf"
+        ))),
     );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         fonts
@@ -64,194 +66,102 @@ fn install_cjk_fonts(ctx: &egui::Context) {
             .insert(0, "cjk".to_owned());
     }
     ctx.set_fonts(fonts);
-    eprintln!("Loaded CJK font: {}", font.label);
 }
 
-struct LoadedFont {
-    label: String,
-    bytes: Vec<u8>,
-}
-
-const FONT_SAMPLE_CHARS: &[char] = &[
-    'A', 'z', '0', '中', '文', '跑', '步', '场', '地', '请', '求', '回', '应', '登', '录', '学',
-    '期',
-];
-
-const PREFERRED_CJK_FAMILIES: &[&str] = &[
-    "Heiti SC",
-    "SimHei",
-    "PingFang SC",
-    "Microsoft YaHei",
-    "Noto Sans CJK SC",
-    "Source Han Sans SC",
-    "WenQuanYi Micro Hei",
-    "Arial Unicode MS",
-    "Songti SC",
-    "STHeiti",
-    "Noto Sans SC",
-];
-
-fn load_system_cjk_font() -> Option<LoadedFont> {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-
-    let mut best: Option<(i32, fontdb::ID, String)> = None;
-    for face in db.faces() {
-        if !face_supports_required_chars(&db, face.id) {
-            continue;
-        }
-
-        let score = face_score(face);
-        let label = face_label(face);
-        let should_replace = match &best {
-            Some((best_score, _, _)) => score < *best_score,
-            None => true,
-        };
-        if should_replace {
-            best = Some((score, face.id, label));
-        }
-    }
-
-    let (_, id, label) = best?;
-    db.with_face_data(id, |data, _| LoadedFont {
-        label: format!("system: {label}"),
-        bytes: data.to_vec(),
-    })
-}
-
-fn face_supports_required_chars(db: &fontdb::Database, id: fontdb::ID) -> bool {
-    db.with_face_data(id, |data, face_index| {
-        ttf_parser::Face::parse(data, face_index)
-            .map(|face| {
-                FONT_SAMPLE_CHARS
-                    .iter()
-                    .all(|ch| face.glyph_index(*ch).is_some())
-            })
-            .unwrap_or(false)
-    })
-    .unwrap_or(false)
-}
-
-fn face_score(face: &fontdb::FaceInfo) -> i32 {
-    let family_score = face_family_priority(face).unwrap_or(1_000);
-    let style_penalty = if face.style == fontdb::Style::Normal {
-        0
-    } else {
-        200
-    };
-    let weight_penalty = (i32::from(face.weight.0) - i32::from(fontdb::Weight::NORMAL.0)).abs();
-    let monospace_penalty = if face.monospaced { 100 } else { 0 };
-
-    family_score * 1_000 + style_penalty + weight_penalty + monospace_penalty
-}
-
-fn face_family_priority(face: &fontdb::FaceInfo) -> Option<i32> {
-    face.families.iter().find_map(|(family, _)| {
-        PREFERRED_CJK_FAMILIES
-            .iter()
-            .position(|preferred| family.eq_ignore_ascii_case(preferred))
-            .map(|index| index as i32)
-    })
-}
-
-fn face_label(face: &fontdb::FaceInfo) -> String {
-    face.families
-        .first()
-        .map(|(family, _)| family.clone())
-        .filter(|family| !family.is_empty())
-        .unwrap_or_else(|| face.post_script_name.clone())
-}
-
-fn load_embedded_cjk_font() -> Option<LoadedFont> {
-    embedded_cjk_font_bytes().and_then(|bytes| {
-        if font_bytes_support_required_chars(bytes) {
-            Some(LoadedFont {
-                label: "embedded: CyberRunnerFallbackCJK.otf".to_owned(),
-                bytes: bytes.to_vec(),
-            })
-        } else {
-            eprintln!("Embedded CJK fallback font exists but does not cover required characters.");
-            None
-        }
-    })
-}
-
-fn font_bytes_support_required_chars(bytes: &[u8]) -> bool {
-    ttf_parser::Face::parse(bytes, 0)
-        .map(|face| {
-            FONT_SAMPLE_CHARS
-                .iter()
-                .all(|ch| face.glyph_index(*ch).is_some())
-        })
-        .unwrap_or(false)
-}
-
-#[cfg(cyber_runner_embedded_cjk_font)]
-fn embedded_cjk_font_bytes() -> Option<&'static [u8]> {
-    Some(include_bytes!("../assets/fonts/CyberRunnerFallbackCJK.otf"))
-}
-
-#[cfg(not(cyber_runner_embedded_cjk_font))]
-fn embedded_cjk_font_bytes() -> Option<&'static [u8]> {
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn embedded_cjk_font_covers_required_chars() {
-        let Some(bytes) = embedded_cjk_font_bytes() else {
-            panic!("embedded CJK font is missing");
-        };
-
-        assert!(font_bytes_support_required_chars(bytes));
-    }
-}
-
+/// AutoNavi (Amap) tiles use GCJ-02 coordinates, the same system as the
+/// route data, so no coordinate conversion is needed.
 #[derive(Clone, Copy, Debug)]
-struct CartoDarkSource;
-#[derive(Clone, Copy, Debug)]
-struct CartoLightSource;
+struct AmapSource;
 
-impl TileSource for CartoDarkSource {
+impl TileSource for AmapSource {
     fn tile_url(&self, tile_id: TileId) -> String {
         format!(
-            "https://a.basemaps.cartocdn.com/dark_all/{}/{}/{}.png",
-            tile_id.zoom, tile_id.x, tile_id.y
+            "https://webrd0{}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={}&y={}&z={}",
+            tile_id.x % 4 + 1,
+            tile_id.x,
+            tile_id.y,
+            tile_id.zoom
         )
     }
 
     fn attribution(&self) -> Attribution {
         Attribution {
-            text: "OpenStreetMap contributors, CARTO",
-            url: "https://carto.com/attributions",
+            text: "© 高德地图",
+            url: "https://www.amap.com/",
             logo_light: None,
             logo_dark: None,
         }
     }
 }
 
-impl TileSource for CartoLightSource {
-    fn tile_url(&self, tile_id: TileId) -> String {
-        format!(
-            "https://a.basemaps.cartocdn.com/light_all/{}/{}/{}.png",
-            tile_id.zoom, tile_id.x, tile_id.y
-        )
+const SETTINGS_PATH: &str = "CyberRunner/settings.json";
+
+/// Form values persisted between launches. The Authorization token and the
+/// "send requests" switch are intentionally excluded.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    base_url: String,
+    user_agent: String,
+    referer: String,
+    token_query: bool,
+    login_name: String,
+    sex: String,
+    run_status: String,
+    standard_pace: String,
+    result_km: String,
+    track_km: String,
+    duration_minutes: String,
+    inset_m: String,
+    shift_east_m: String,
+    shift_north_m: String,
+    rotation_deg: String,
+    selected_venue: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_BASE_URL.to_owned(),
+            user_agent: DEFAULT_USER_AGENT.to_owned(),
+            referer: DEFAULT_REFERER.to_owned(),
+            token_query: false,
+            login_name: String::new(),
+            sex: "0".to_owned(),
+            run_status: "0".to_owned(),
+            standard_pace: "8.00".to_owned(),
+            result_km: "2.00".to_owned(),
+            track_km: "2.00".to_owned(),
+            duration_minutes: "10".to_owned(),
+            inset_m: DEFAULT_INSET_M.to_string(),
+            shift_east_m: "0".to_owned(),
+            shift_north_m: "0".to_owned(),
+            rotation_deg: "0".to_owned(),
+            selected_venue: 0,
+        }
+    }
+}
+
+impl Settings {
+    fn load() -> Self {
+        fs::read_to_string(SETTINGS_PATH)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
     }
 
-    fn attribution(&self) -> Attribution {
-        Attribution {
-            text: "OpenStreetMap contributors, CARTO",
-            url: "https://carto.com/attributions",
-            logo_light: None,
-            logo_dark: None,
+    fn save(&self) -> Result<()> {
+        let path = PathBuf::from(SETTINGS_PATH);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
         }
+        fs::write(&path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
     }
 }
 
 struct CyberRunnerApp {
+    saved_settings: Settings,
     venues_path: String,
     base_url: String,
     authorization: String,
@@ -268,6 +178,9 @@ struct CyberRunnerApp {
     track_km: String,
     duration_minutes: String,
     inset_m: String,
+    shift_east_m: String,
+    shift_north_m: String,
+    rotation_deg: String,
     seed: String,
     referer: String,
     token_query: bool,
@@ -284,8 +197,7 @@ struct CyberRunnerApp {
     route_key: String,
     map_error: Option<String>,
     map_memory: MapMemory,
-    tiles_dark: HttpTiles,
-    tiles_light: HttpTiles,
+    tiles: HttpTiles,
 }
 
 enum ReplayEvent {
@@ -296,31 +208,36 @@ enum ReplayEvent {
 
 impl CyberRunnerApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        let tiles_dark = HttpTiles::new(CartoDarkSource, _cc.egui_ctx.clone());
-        let tiles_light = HttpTiles::new(CartoLightSource, _cc.egui_ctx.clone());
+        let tiles = HttpTiles::new(AmapSource, _cc.egui_ctx.clone());
+        let settings = Settings::load();
+        let (semester_start_year, semester_term) = current_semester();
         let mut app = Self {
+            saved_settings: settings.clone(),
             venues_path: "CyberRunner/output/health_run_venues.json".to_owned(),
-            base_url: DEFAULT_BASE_URL.to_owned(),
+            base_url: settings.base_url,
             authorization: String::new(),
-            user_agent: DEFAULT_USER_AGENT.to_owned(),
-            login_name: String::new(),
-            semester_start_year: 2025,
-            semester_term: 2,
-            semester_id: "121".to_owned(),
-            semester_name: "2025-2026学年第2学期".to_owned(),
-            sex: "0".to_owned(),
-            run_status: "0".to_owned(),
-            standard_pace: "8.00".to_owned(),
-            result_km: "2.00".to_owned(),
-            track_km: "2.00".to_owned(),
-            duration_minutes: "10".to_owned(),
-            inset_m: "15".to_owned(),
-            seed: "20260601".to_owned(),
-            referer: DEFAULT_REFERER.to_owned(),
-            token_query: false,
+            user_agent: settings.user_agent,
+            login_name: settings.login_name,
+            semester_start_year,
+            semester_term,
+            semester_id: semester_id_for(semester_start_year, semester_term).to_string(),
+            semester_name: semester_name_for(semester_start_year, semester_term),
+            sex: settings.sex,
+            run_status: settings.run_status,
+            standard_pace: settings.standard_pace,
+            result_km: settings.result_km,
+            track_km: settings.track_km,
+            duration_minutes: settings.duration_minutes,
+            inset_m: settings.inset_m,
+            shift_east_m: settings.shift_east_m,
+            shift_north_m: settings.shift_north_m,
+            rotation_deg: settings.rotation_deg,
+            seed: date_seed().to_string(),
+            referer: settings.referer,
+            token_query: settings.token_query,
             send_enabled: false,
             venues: Vec::new(),
-            selected_venue: 0,
+            selected_venue: settings.selected_venue,
             packets: Vec::new(),
             request_log: String::new(),
             status_log: String::new(),
@@ -331,11 +248,44 @@ impl CyberRunnerApp {
             route_key: String::new(),
             map_error: None,
             map_memory: MapMemory::default(),
-            tiles_dark,
-            tiles_light,
+            tiles,
         };
         let _ = app.load_venues();
         app
+    }
+
+    fn current_settings(&self) -> Settings {
+        Settings {
+            base_url: self.base_url.clone(),
+            user_agent: self.user_agent.clone(),
+            referer: self.referer.clone(),
+            token_query: self.token_query,
+            login_name: self.login_name.clone(),
+            sex: self.sex.clone(),
+            run_status: self.run_status.clone(),
+            standard_pace: self.standard_pace.clone(),
+            result_km: self.result_km.clone(),
+            track_km: self.track_km.clone(),
+            duration_minutes: self.duration_minutes.clone(),
+            inset_m: self.inset_m.clone(),
+            shift_east_m: self.shift_east_m.clone(),
+            shift_north_m: self.shift_north_m.clone(),
+            rotation_deg: self.rotation_deg.clone(),
+            selected_venue: self.selected_venue,
+        }
+    }
+
+    fn save_settings_if_changed(&mut self) {
+        let current = self.current_settings();
+        if current == self.saved_settings {
+            return;
+        }
+        // Record the attempt even on failure so an unwritable path is reported once, not every frame.
+        let result = current.save();
+        self.saved_settings = current;
+        if let Err(error) = result {
+            self.append_status(format!("ERROR: failed to save {SETTINGS_PATH}: {error:#}"));
+        }
     }
 
     fn append_status(&mut self, text: impl AsRef<str>) {
@@ -383,6 +333,9 @@ impl CyberRunnerApp {
         let duration_minutes = parse_f64(&self.duration_minutes, "Duration min")?;
         let track_km = parse_f64(&self.track_km, "Track km")?;
         let inset_m = parse_f64(&self.inset_m, "Inset m")?;
+        let shift_east_m = parse_f64(&self.shift_east_m, "Shift E m")?;
+        let shift_north_m = parse_f64(&self.shift_north_m, "Shift N m")?;
+        let rotation_deg = parse_f64(&self.rotation_deg, "Rotation deg")?;
         let seed = self.seed.trim().parse::<u64>()?;
         if duration_minutes <= 0.0 {
             anyhow::bail!("Duration min must be greater than 0");
@@ -409,6 +362,9 @@ impl CyberRunnerApp {
             duration_minutes,
             start_time: default_run_start(now, duration_minutes, 60),
             inset_m,
+            shift_east_m,
+            shift_north_m,
+            rotation_deg,
             seed,
             user_agent: non_empty(&self.user_agent).map(str::to_owned),
             authorization: non_empty(&self.authorization).map(str::to_owned),
@@ -427,38 +383,6 @@ impl CyberRunnerApp {
             .get(self.selected_venue)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("no venue selected"))
-    }
-
-    fn generate_preview(&mut self) -> Result<()> {
-        let venue = self.selected_venue()?;
-        let config = self.build_config()?;
-        self.packets = build_packets(&venue, &config, "")?;
-        self.route = route_from_packets(&self.packets);
-        self.route_key = self.current_route_key();
-        self.request_log.clear();
-        let packets = self.packets.clone();
-        for packet in &packets {
-            let body = serialize_body(&packet.body, true)?;
-            let headers = rewrite_headers(
-                &packet.headers,
-                &body,
-                false,
-                non_empty(&self.authorization),
-                non_empty(&self.user_agent),
-            );
-            self.append_request(format!(
-                "\n### packet {}/{}\n{}",
-                packet.index,
-                packet.total,
-                build_http_text(packet, &headers, &body)
-            ));
-        }
-        self.append_status(format!(
-            "Generated {} packets for {}.",
-            self.packets.len(),
-            venue.venue_name
-        ));
-        Ok(())
     }
 
     fn run_count(&mut self) -> Result<()> {
@@ -571,11 +495,10 @@ impl CyberRunnerApp {
             Ok(packets) => {
                 self.route = route_from_packets(&packets);
                 self.map_memory = MapMemory::default();
-                let display_route = carto_display_route(&self.route);
-                if let Some(center) = route_center(&display_route) {
+                if let Some(center) = route_center(&self.route) {
                     self.map_memory.center_at(center);
                 }
-                let _ = self.map_memory.set_zoom(route_zoom(&display_route));
+                let _ = self.map_memory.set_zoom(route_zoom(&self.route));
             }
             Err(error) => {
                 self.route.clear();
@@ -586,12 +509,15 @@ impl CyberRunnerApp {
 
     fn current_route_key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.venues_path.trim(),
             self.selected_venue,
             self.track_km.trim(),
             self.duration_minutes.trim(),
             self.inset_m.trim(),
+            self.shift_east_m.trim(),
+            self.shift_north_m.trim(),
+            self.rotation_deg.trim(),
             self.seed.trim(),
             self.result_km.trim(),
         )
@@ -604,6 +530,7 @@ impl eframe::App for CyberRunnerApp {
     }
 
     fn on_exit(&mut self) {
+        self.save_settings_if_changed();
         self.shutdown();
     }
 }
@@ -677,11 +604,6 @@ impl CyberRunnerApp {
                     self.append_status(format!("ERROR: {error:#}"));
                 }
             }
-            if ui.button("Preview").clicked() {
-                if let Err(error) = self.generate_preview() {
-                    self.append_status(format!("ERROR: {error:#}"));
-                }
-            }
             if ui.button("Start Replay").clicked() {
                 if let Err(error) = self.replay() {
                     self.append_status(format!("ERROR: {error:#}"));
@@ -690,6 +612,7 @@ impl CyberRunnerApp {
             if ui.button("Stop").clicked() {
                 self.stop_replay();
             }
+            ui.checkbox(&mut self.send_enabled, "Send requests to server");
         });
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -705,6 +628,9 @@ impl CyberRunnerApp {
                         ui.horizontal_wrapped(|ui| {
                             param_box(ui, "seed", &mut self.seed, 116.0);
                             param_box(ui, "inset m", &mut self.inset_m, 92.0);
+                            param_box(ui, "shift E m", &mut self.shift_east_m, 92.0);
+                            param_box(ui, "shift N m", &mut self.shift_north_m, 92.0);
+                            param_box(ui, "rotation deg", &mut self.rotation_deg, 92.0);
                         });
                     });
 
@@ -729,7 +655,6 @@ impl CyberRunnerApp {
                     });
 
                 section_header(ui, "Request");
-                ui.checkbox(&mut self.send_enabled, "Send requests to server");
                 egui::CollapsingHeader::new("Request settings")
                     .default_open(false)
                     .show(ui, |ui| {
@@ -739,6 +664,7 @@ impl CyberRunnerApp {
                         ui.checkbox(&mut self.token_query, "Token query");
                     });
             });
+        self.save_settings_if_changed();
     }
 
     fn render_sex_selector(&mut self, ui: &mut egui::Ui) {
@@ -805,19 +731,13 @@ impl CyberRunnerApp {
                 ui.colored_label(egui::Color32::from_rgb(235, 95, 95), error);
             }
         });
-        let display_route = carto_display_route(&self.route);
-        let center = route_center(&display_route).unwrap_or_else(|| lon_lat(121.215, 31.285));
+        let center = route_center(&self.route).unwrap_or_else(|| lon_lat(121.215, 31.285));
         let map_size = ui.available_size();
         let map_rect = ui.available_rect_before_wrap();
-        let tiles = if ui.visuals().dark_mode {
-            &mut self.tiles_dark
-        } else {
-            &mut self.tiles_light
-        };
         ui.add_sized(
             map_size,
-            Map::new(Some(tiles), &mut self.map_memory, center).with_plugin(RouteLayer {
-                route: display_route,
+            Map::new(Some(&mut self.tiles), &mut self.map_memory, center).with_plugin(RouteLayer {
+                route: self.route.clone(),
             }),
         );
 
@@ -1132,72 +1052,6 @@ fn render_packet_text(
     Ok(build_http_text(packet, &headers, &body))
 }
 
-fn carto_display_route(route: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    route
-        .iter()
-        .map(|(lat, lon)| gcj02_to_wgs84(*lat, *lon))
-        .collect()
-}
-
-fn gcj02_to_wgs84(lat: f64, lon: f64) -> (f64, f64) {
-    if out_of_china(lat, lon) {
-        return (lat, lon);
-    }
-    let (d_lat, d_lon) = gcj02_delta(lat, lon);
-    (lat - d_lat, lon - d_lon)
-}
-
-fn out_of_china(lat: f64, lon: f64) -> bool {
-    !(72.004..=137.8347).contains(&lon) || !(0.8293..=55.8271).contains(&lat)
-}
-
-fn gcj02_delta(lat: f64, lon: f64) -> (f64, f64) {
-    let a = 6_378_245.0;
-    let ee = 0.006_693_421_622_965_943;
-    let mut d_lat = transform_lat(lon - 105.0, lat - 35.0);
-    let mut d_lon = transform_lon(lon - 105.0, lat - 35.0);
-    let rad_lat = lat.to_radians();
-    let magic = 1.0 - ee * rad_lat.sin().powi(2);
-    let sqrt_magic = magic.sqrt();
-    d_lat = (d_lat * 180.0) / ((a * (1.0 - ee)) / (magic * sqrt_magic) * std::f64::consts::PI);
-    d_lon = (d_lon * 180.0) / (a / sqrt_magic * rad_lat.cos() * std::f64::consts::PI);
-    (d_lat, d_lon)
-}
-
-fn transform_lat(x: f64, y: f64) -> f64 {
-    let mut ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * x.abs().sqrt();
-    ret += (20.0 * (6.0 * x * std::f64::consts::PI).sin()
-        + 20.0 * (2.0 * x * std::f64::consts::PI).sin())
-        * 2.0
-        / 3.0;
-    ret += (20.0 * (y * std::f64::consts::PI).sin()
-        + 40.0 * (y / 3.0 * std::f64::consts::PI).sin())
-        * 2.0
-        / 3.0;
-    ret += (160.0 * (y / 12.0 * std::f64::consts::PI).sin()
-        + 320.0 * (y * std::f64::consts::PI / 30.0).sin())
-        * 2.0
-        / 3.0;
-    ret
-}
-
-fn transform_lon(x: f64, y: f64) -> f64 {
-    let mut ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * x.abs().sqrt();
-    ret += (20.0 * (6.0 * x * std::f64::consts::PI).sin()
-        + 20.0 * (2.0 * x * std::f64::consts::PI).sin())
-        * 2.0
-        / 3.0;
-    ret += (20.0 * (x * std::f64::consts::PI).sin()
-        + 40.0 * (x / 3.0 * std::f64::consts::PI).sin())
-        * 2.0
-        / 3.0;
-    ret += (150.0 * (x / 12.0 * std::f64::consts::PI).sin()
-        + 300.0 * (x / 30.0 * std::f64::consts::PI).sin())
-        * 2.0
-        / 3.0;
-    ret
-}
-
 fn route_center(route: &[(f64, f64)]) -> Option<Position> {
     if route.is_empty() {
         return None;
@@ -1247,14 +1101,6 @@ fn venue_label(venue: &Venue) -> String {
         &venue.venue_name,
         venue.polygon_lonlat.len()
     )
-}
-
-fn semester_id_for(start_year: i32, term: u8) -> i32 {
-    121 + (start_year - 2025) * 2 + i32::from(term) - 2
-}
-
-fn semester_name_for(start_year: i32, term: u8) -> String {
-    format!("{}-{}学年第{}学期", start_year, start_year + 1, term)
 }
 
 fn panel_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {

@@ -250,6 +250,37 @@ fn smooth_track_xy(points: &[(f64, f64)], polygon: &[(f64, f64)]) -> Vec<(f64, f
     ensure_ccw(points)
 }
 
+/// Rotates the track counter-clockwise (degrees) around its bounding-box
+/// center, then shifts it east/north (meters).
+fn transform_track_xy(
+    points: &[(f64, f64)],
+    shift_east_m: f64,
+    shift_north_m: f64,
+    rotation_deg: f64,
+) -> Vec<(f64, f64)> {
+    if points.is_empty() || (shift_east_m == 0.0 && shift_north_m == 0.0 && rotation_deg == 0.0) {
+        return points.to_vec();
+    }
+    let (min_x, max_x, min_y, max_y) = points.iter().fold(
+        (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
+        |(min_x, max_x, min_y, max_y), p| {
+            (min_x.min(p.0), max_x.max(p.0), min_y.min(p.1), max_y.max(p.1))
+        },
+    );
+    let center = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    points
+        .iter()
+        .map(|p| {
+            let (dx, dy) = (p.0 - center.0, p.1 - center.1);
+            (
+                center.0 + dx * cos - dy * sin + shift_east_m,
+                center.1 + dx * sin + dy * cos + shift_north_m,
+            )
+        })
+        .collect()
+}
+
 pub fn build_internal_track_lonlat(venue: &Venue, inset_m: f64) -> Result<Vec<(f64, f64)>> {
     let origin = lonlat_origin(&venue.polygon_lonlat);
     let polygon_xy = project_lonlat(&venue.polygon_lonlat, origin);
@@ -288,9 +319,14 @@ fn jitter_inside_polygon(
 pub fn generate_track_points(venue: &Venue, config: &ReplayConfig) -> Result<Vec<TrackPoint>> {
     let origin = lonlat_origin(&venue.polygon_lonlat);
     let venue_polygon_xy = project_lonlat(&venue.polygon_lonlat, origin);
-    let track_xy = smooth_track_xy(
-        &inward_offset_polygon(&venue_polygon_xy, config.inset_m)?,
-        &venue_polygon_xy,
+    let track_xy = transform_track_xy(
+        &smooth_track_xy(
+            &inward_offset_polygon(&venue_polygon_xy, config.inset_m)?,
+            &venue_polygon_xy,
+        ),
+        config.shift_east_m,
+        config.shift_north_m,
+        config.rotation_deg,
     );
     let loop_length = polyline_length(&track_xy);
     if loop_length <= 0.0 {
@@ -391,7 +427,9 @@ fn build_points_from_distances(
         cumulative += distance;
         let (mut x, mut y) = sample_closed_polyline(track_xy, cumulative)?;
         if !point_in_polygon((x, y), venue_polygon_xy) {
-            anyhow::bail!("generated track point escaped venue polygon");
+            anyhow::bail!(
+                "generated track point escaped venue polygon (reduce shift/rotation or increase inset)"
+            );
         }
         (x, y) = jitter_inside_polygon(
             (x, y),

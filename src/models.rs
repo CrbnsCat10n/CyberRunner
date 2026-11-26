@@ -1,4 +1,4 @@
-use chrono::NaiveDateTime;
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,6 +34,38 @@ pub struct TrackPoint {
     pub dist: f64,
 }
 
+pub const DEFAULT_INSET_M: f64 = 20.0;
+
+/// Seed derived from today's local date, e.g. 20260601.
+pub fn date_seed() -> u64 {
+    let today = chrono::Local::now().date_naive();
+    today.year() as u64 * 10000 + today.month() as u64 * 100 + today.day() as u64
+}
+
+/// Academic semester containing `date` as `(start_year, term)`.
+/// Term 1 runs Aug-Jan (January belongs to the previous start year),
+/// term 2 runs Feb-Jul.
+pub fn semester_for_date(date: NaiveDate) -> (i32, u8) {
+    match date.month() {
+        8..=12 => (date.year(), 1),
+        1 => (date.year() - 1, 1),
+        _ => (date.year() - 1, 2),
+    }
+}
+
+/// Anchored at 2025-2026 term 2 = 121; each semester adds 1.
+pub fn semester_id_for(start_year: i32, term: u8) -> i32 {
+    121 + (start_year - 2025) * 2 + i32::from(term) - 2
+}
+
+pub fn semester_name_for(start_year: i32, term: u8) -> String {
+    format!("{}-{}学年第{}学期", start_year, start_year + 1, term)
+}
+
+pub fn current_semester() -> (i32, u8) {
+    semester_for_date(chrono::Local::now().date_naive())
+}
+
 #[derive(Clone, Debug)]
 pub struct ReplayConfig {
     pub login_name: String,
@@ -47,6 +79,9 @@ pub struct ReplayConfig {
     pub duration_minutes: f64,
     pub start_time: NaiveDateTime,
     pub inset_m: f64,
+    pub shift_east_m: f64,
+    pub shift_north_m: f64,
+    pub rotation_deg: f64,
     pub seed: u64,
     pub user_agent: Option<String>,
     pub authorization: Option<String>,
@@ -56,10 +91,11 @@ pub struct ReplayConfig {
 
 impl Default for ReplayConfig {
     fn default() -> Self {
+        let (start_year, term) = current_semester();
         Self {
             login_name: String::new(),
-            semester_id: "121".to_owned(),
-            semester_name: "2025-2026学年第2学期".to_owned(),
+            semester_id: semester_id_for(start_year, term).to_string(),
+            semester_name: semester_name_for(start_year, term),
             sex: "0".to_owned(),
             run_status: "0".to_owned(),
             standard_pace: "8.00".to_owned(),
@@ -67,8 +103,11 @@ impl Default for ReplayConfig {
             track_km: 2.0,
             duration_minutes: 10.0,
             start_time: chrono::Local::now().naive_local(),
-            inset_m: 15.0,
-            seed: 20260601,
+            inset_m: DEFAULT_INSET_M,
+            shift_east_m: 0.0,
+            shift_north_m: 0.0,
+            rotation_deg: 0.0,
+            seed: date_seed(),
             user_agent: None,
             authorization: None,
             referer: DEFAULT_REFERER.to_owned(),
@@ -96,4 +135,21 @@ pub struct TrackPayload {
     pub distance_km: f64,
     pub start_time: String,
     pub end_time: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semester_follows_date() {
+        let semester = |y, m, d| semester_for_date(NaiveDate::from_ymd_opt(y, m, d).unwrap());
+        assert_eq!(semester(2026, 3, 1), (2025, 2));
+        assert_eq!(semester(2026, 7, 31), (2025, 2));
+        assert_eq!(semester(2026, 11, 27), (2026, 1));
+        assert_eq!(semester(2027, 1, 10), (2026, 1));
+        assert_eq!(semester_id_for(2025, 2), 121);
+        assert_eq!(semester_id_for(2026, 1), 122);
+        assert_eq!(semester_name_for(2026, 1), "2026-2027学年第1学期");
+    }
 }

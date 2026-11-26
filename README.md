@@ -38,9 +38,9 @@ GUI notes:
 
 - `Male` maps to `sex = 0` and sets `resultKm = 2.00`.
 - `Female` maps to `sex = 1` and sets `resultKm = 1.60`.
-- `seed` and `inset m` are under `Track tuning`.
+- `seed` (defaults to today's date, `YYYYMMDD`), `inset m` (default `20`), `shift E m` / `shift N m` (move the whole track east/north in meters) and `rotation deg` (rotate the whole track counter-clockwise) are under `Track tuning`. The track must stay inside the venue boundary.
 - `resultKm`, `runStatus`, and `standardPace` are under `Runner details`.
-- `semesterId` is auto-generated from the selected academic year and term, but remains editable.
+- The semester (year and term), `semesterId`, and `semesterName` are set automatically from today's date on every launch; the selectors remain editable for the current session.
 
 ## CLI Overview
 
@@ -79,13 +79,16 @@ These options are used by `preview`, `run-count`, and `replay`:
 --result-km <TEXT>          Literal resultKm sent in request bodies
 --track-km <KM>             Generated route distance
 --login-name <TEXT>         loginName
---semester-id <TEXT>        semesterId
---semester-name <TEXT>      semesterName
+--semester-id <TEXT>        semesterId (default: derived from today's date)
+--semester-name <TEXT>      semesterName (default: derived from today's date)
 --sex <0|1>                 0 = male, 1 = female
 --run-status <TEXT>         runStatus
 --standard-pace <TEXT>      standardPace
---inset-m <METERS>          Track inward offset from venue boundary
---seed <NUMBER>             Deterministic generation seed
+--inset-m <METERS>          Track inward offset from venue boundary (default 20)
+--shift-east-m <METERS>     Shift the whole track east (negative = west)
+--shift-north-m <METERS>    Shift the whole track north (negative = south)
+--rotation-deg <DEGREES>    Rotate the whole track counter-clockwise
+--seed <NUMBER>             Generation seed (default: today's date, YYYYMMDD)
 --authorization <TOKEN>     Bearer token or token-only value
 --user-agent <TEXT>         User-Agent header
 --referer <URL>             Referer header
@@ -247,9 +250,11 @@ $APP replay \
 - The finish packet is sent about 6 seconds after the last running packet.
 - If the server returns a `uid`, CyberRunner captures it and signs following packets with that `uid`.
 
-## Semester ID Rule
+## Semester Rule
 
-The GUI computes semester IDs from this known base:
+The semester is chosen from the current date: August–December is term 1 of the current academic year, January is still term 1 of the previous academic year, and February–July is term 2 of the previous academic year (e.g. 2026-03 → 2025-2026 term 2; 2026-11 → 2026-2027 term 1).
+
+The ID is computed from this known base:
 
 ```text
 2025-2026 第2学期 = 121
@@ -263,7 +268,7 @@ semesterId = 121 + (start_year - 2025) * 2 + (term - 2)
 
 ## Notes
 
-- The GUI map uses online CARTO tiles, so map display needs network access.
-- The generated request coordinates are not converted for the map; conversion is only used for CARTO display alignment.
-- GUI-only behavior includes visual map display, theme-based map source selection, and form conveniences such as sex/semester selectors.
+- The GUI map uses online AutoNavi (Amap) tiles, so map display needs network access.
+- Amap tiles use GCJ-02 coordinates, matching the generated request coordinates, so no conversion is applied.
+- GUI-only behavior includes visual map display and form conveniences such as sex/semester selectors.
 - CLI-only behavior includes writing directly to stdout and shell-friendly automation.
