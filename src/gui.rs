@@ -933,7 +933,7 @@ impl Plugin for RouteLayer {
             .with_clip_rect(response.rect)
             .add(egui::Shape::line(
                 points,
-                egui::Stroke::new(3.0, egui::Color32::from_rgb(40, 220, 105)),
+                egui::Stroke::new(3.0_f32, egui::Color32::from_rgb(40, 220, 105)),
             ));
         response.ctx.request_repaint();
     }
@@ -1259,7 +1259,7 @@ fn semester_name_for(start_year: i32, term: u8) -> String {
 
 fn panel_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let fill = ui.visuals().extreme_bg_color;
-    let stroke = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let stroke = egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
     egui::Frame::default()
         .fill(fill)
         .stroke(stroke)
@@ -1274,7 +1274,7 @@ fn overlay_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) 
     egui::Frame::default()
         .fill(fill)
         .stroke(egui::Stroke::new(
-            1.0,
+            1.0_f32,
             ui.visuals().widgets.noninteractive.bg_stroke.color,
         ))
         .corner_radius(egui::CornerRadius::same(6))
