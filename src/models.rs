@@ -9,7 +9,7 @@ pub const DEFAULT_TARGET: &str = "/msports/api/public/running/save";
 pub const RUN_COUNT_TARGET: &str = "/msports/api/public/running/run/count";
 pub const DEFAULT_REFERER: &str = "https://servicewechat.com/wx89b3d9ebb11efee3/29/page-frame.html";
 pub const DEFAULT_BASE_URL: &str = "https://ty.tongji.edu.cn/msports";
-pub const PRODUCTION_HOST: &str = "ty.tongji.edu.cn";
+pub const PRODUCTION_HOST: &str = "";
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.73(0x18004934) NetType/4G Language/zh_CN";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
